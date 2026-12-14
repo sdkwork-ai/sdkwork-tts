@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.oem.surface-config-set",
+  "oem": {
+    "key": "aidaxuesheng",
+    "domain": "aidaxuesheng.com",
+    "bindingSha256": "a91a55dfafff011c6ff5e984d63f7008817e62eb92f623911855987b3c50cf0c",
+    "bindingPath": "etc/oem/aidaxuesheng/oem.json"
+  },
+  "files": []
+}
