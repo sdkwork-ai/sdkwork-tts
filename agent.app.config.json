@@ -17,7 +17,7 @@
     "identifiers": {
       "packageName": null,
       "bundleId": null,
-      "desktopAppId": "com.sdkwork.sdkwork.tts.desktop",
+      "desktopAppId": "com.sdkwork.tts",
       "containerImage": "registry.sdkwork.com/apps/sdkwork-tts"
     }
   },
