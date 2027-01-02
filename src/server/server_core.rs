@@ -83,6 +83,30 @@ pub enum ChannelType {
     AwsPolly,
 }
 
+/// Adapter exposing the open-libs backed Aliyun channel on the web server contract.
+#[async_trait::async_trait]
+impl Channel for crate::server::channels::AliyunChannel {
+    fn name(&self) -> &str {
+        <Self as crate::server::channels::traits::CloudChannel>::name(self)
+    }
+
+    fn channel_type(&self) -> ChannelType {
+        ChannelType::Aliyun
+    }
+
+    async fn synthesize(&self, request: &SynthesisRequest) -> Result<SynthesisResponse, String> {
+        <Self as crate::server::channels::traits::CloudChannel>::synthesize(self, request).await
+    }
+
+    async fn list_speakers(&self) -> Result<Vec<SpeakerInfo>, String> {
+        <Self as crate::server::channels::traits::CloudChannel>::list_speakers(self).await
+    }
+
+    async fn get_models(&self) -> Result<Vec<String>, String> {
+        <Self as crate::server::channels::traits::CloudChannel>::list_models(self).await
+    }
+}
+
 impl ServerState {
     /// Create new server state
     pub fn new(config: ServerConfig) -> Self {
@@ -132,8 +156,27 @@ impl ServerState {
         for channel_config in &self.config.cloud.channels {
             match channel_config.channel_type {
                 crate::server::config::ChannelTypeConfig::Aliyun => {
-                    // TODO: Create Aliyun channel
-                    warn!("Aliyun channel not yet implemented");
+                    let runtime_config = crate::server::channels::traits::CloudChannelConfig {
+                        name: channel_config.name.clone(),
+                        channel_type: crate::server::channels::traits::CloudChannelType::Aliyun,
+                        api_key: channel_config.api_key.clone(),
+                        api_secret: channel_config.api_secret.clone(),
+                        app_id: channel_config.app_id.clone(),
+                        base_url: channel_config.base_url.clone(),
+                        models: channel_config.models.clone(),
+                        default_model: channel_config.default_model.clone(),
+                        timeout: channel_config.timeout,
+                        retries: channel_config.retries,
+                    };
+                    let channel = crate::server::channels::AliyunChannel::new(runtime_config)
+                        .map_err(|error| {
+                            format!(
+                                "Failed to create Aliyun channel '{}': {error}",
+                                channel_config.name
+                            )
+                        })?;
+                    self.cloud_channels.push(Arc::new(channel));
+                    info!("Aliyun TTS channel '{}' initialized", channel_config.name);
                 }
                 crate::server::config::ChannelTypeConfig::Openai => {
                     // TODO: Create OpenAI channel

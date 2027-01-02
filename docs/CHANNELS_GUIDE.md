@@ -54,10 +54,13 @@ export GOOGLE_PROJECT_ID=your-project-id
 2. 开通智能语音交互服务
 3. 创建 AccessKey
 4. 实名认证
+5. 创建智能语音交互项目并记录项目 AppKey（配置为 `app_id`）
 
 ```bash
 export ALIYUN_API_KEY=your-access-key-id
 export ALIYUN_API_SECRET=your-access-key-secret
+ALIYUN_APP_ID=your-nls-project-appkey
+export ALIYUN_APP_ID=your-nls-project-appkey
 ```
 
 **定价**: ¥0.008/次 (标准版), ¥0.02/次 (Premium)
@@ -133,6 +136,7 @@ cloud:
       type: aliyun
       api_key: "${ALIYUN_API_KEY}"
       api_secret: "${ALIYUN_API_SECRET}"
+      app_id: "${ALIYUN_APP_ID}"
       models:
         - tts-v1
       default_model: tts-v1
@@ -166,6 +170,7 @@ GOOGLE_PROJECT_ID=your-project-id
 # Aliyun
 ALIYUN_API_KEY=your-access-key-id
 ALIYUN_API_SECRET=your-access-key-secret
+ALIYUN_APP_ID=your-nls-project-appkey
 
 # Volcano Engine
 VOLCANO_API_KEY=your-access-key
