@@ -4,9 +4,14 @@
 //! Supports: WaveNet, Neural2, Studio voices with multiple languages
 
 use async_trait::async_trait;
-use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
+
+use sdkwork_open_core::transport::{HttpTransport, ReqwestTransport};
+use sdkwork_open_google::tts::{
+    GoogleTtsAudioConfig, GoogleTtsClient, GoogleTtsInput, GoogleTtsSynthesisRequest,
+    GoogleTtsVoiceSelection,
+};
 
 use crate::server::channels::traits::{CloudChannel, CloudChannelConfig, CloudChannelType};
 use crate::server::types::{
@@ -17,7 +22,7 @@ use crate::server::types::{
 /// Google Cloud TTS channel
 pub struct GoogleCloudChannel {
     config: CloudChannelConfig,
-    client: Client,
+    client: GoogleTtsClient,
 }
 
 /// Google Cloud TTS voices
@@ -50,86 +55,33 @@ impl VoiceQuality {
     }
 }
 
-/// Google Cloud TTS request body
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SynthesisBody {
-    input: TextInput,
-    voice: VoiceSelectionParams,
-    audio_config: AudioConfig,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TextInput {
-    text: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct VoiceSelectionParams {
-    language_code: String,
-    name: String,
-    ssml_gender: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AudioConfig {
-    audio_encoding: String,
-    sample_rate_hertz: i32,
-    speaking_rate: f32,
-    pitch: f32,
-    volume_gain_db: f32,
-}
-
-/// Google Cloud TTS response
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GoogleSynthesisResponse {
-    audio_content: String,
-}
 
 impl GoogleCloudChannel {
     /// Create new Google Cloud channel
     pub fn new(config: CloudChannelConfig) -> Result<Self, String> {
-        if config.api_key.is_empty() {
+        if config.api_key.trim().is_empty() {
             return Err("Google Cloud API key is required".to_string());
         }
-        
-        let client = Client::builder()
-            .timeout(Duration::from_secs(config.timeout.max(30)))
-            .default_headers({
-                let mut headers = reqwest::header::HeaderMap::new();
-                headers.insert(
-                    "X-Goog-Api-Key",
-                    config.api_key.parse()
-                        .map_err(|e| format!("Invalid API key: {}", e))?,
-                );
-                headers.insert(
-                    "Content-Type",
-                    "application/json; charset=utf-8".parse().unwrap(),
-                );
-                headers
-            })
-            .build()
-            .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
-        
-        Ok(Self {
-            config,
-            client,
-        })
+        let transport: Arc<dyn HttpTransport> = Arc::new(
+            ReqwestTransport::new(Duration::from_secs(config.timeout.max(30)))
+                .map_err(|error| format!("Failed to create HTTP client: {error}"))?,
+        );
+        let project_id = config
+            .app_id
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        let mut client = GoogleTtsClient::new(project_id, config.api_key.clone(), transport);
+        if let Some(base_url) = config
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            client = client.with_origin(base_url);
+        }
+        Ok(Self { config, client })
     }
-    
-    /// Get Google Cloud TTS API endpoint
-    fn get_endpoint(&self, project_id: &str) -> String {
-        self.config.base_url.clone()
-            .unwrap_or_else(|| format!(
-                "https://texttospeech.googleapis.com/v1/projects/{}/locations/global/text:synthesize",
-                project_id
-            ))
-    }
-    
+
     /// Map speaker to Google voice
     fn map_speaker_to_voice(&self, speaker: &str) -> GoogleVoice {
         // Try to match by name
@@ -177,11 +129,6 @@ impl GoogleCloudChannel {
         }
     }
     
-    /// Get project ID from config
-    fn get_project_id(&self) -> String {
-        self.config.app_id.clone()
-            .unwrap_or_else(|| "default".to_string())
-    }
 }
 
 #[async_trait]
@@ -203,13 +150,15 @@ impl CloudChannel for GoogleCloudChannel {
         // Map audio format
         let (encoding, sample_rate) = self.map_audio_format(request.output_format);
         
-        // Create request body
-        let body = SynthesisBody {
-            input: TextInput {
+        let synthesis_body = GoogleTtsSynthesisRequest {
+            input: GoogleTtsInput {
                 text: request.text.clone(),
             },
-            voice: VoiceSelectionParams {
-                language_code: request.language.clone().unwrap_or_else(|| "en-US".to_string()),
+            voice: GoogleTtsVoiceSelection {
+                language_code: request
+                    .language
+                    .clone()
+                    .unwrap_or_else(|| "en-US".to_string()),
                 name: voice.name.clone(),
                 ssml_gender: match voice.gender {
                     Gender::Female => "FEMALE".to_string(),
@@ -217,7 +166,7 @@ impl CloudChannel for GoogleCloudChannel {
                     Gender::Neutral => "NEUTRAL".to_string(),
                 },
             },
-            audio_config: AudioConfig {
+            audio_config: GoogleTtsAudioConfig {
                 audio_encoding: encoding.to_string(),
                 sample_rate_hertz: sample_rate,
                 speaking_rate: request.parameters.speed.clamp(0.25, 4.0),
@@ -225,30 +174,12 @@ impl CloudChannel for GoogleCloudChannel {
                 volume_gain_db: request.parameters.volume.clamp(-96.0, 16.0),
             },
         };
-        
-        // Make API call
-        let project_id = self.get_project_id();
-        let endpoint = self.get_endpoint(&project_id);
-        
-        let response = self.client
-            .post(&endpoint)
-            .json(&body)
-            .send()
+        let synthesis_result = self
+            .client
+            .synthesize(&synthesis_body)
             .await
-            .map_err(|e| format!("Failed to send request: {}", e))?;
-        
-        // Check status
-        let status = response.status();
-        if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
-            return Err(format!("Google Cloud TTS API error ({}): {}", status, error_text));
-        }
-        
-        // Parse response
-        let synthesis_result: GoogleSynthesisResponse = response.json()
-            .await
-            .map_err(|e| format!("Failed to parse response: {}", e))?;
-        
+            .map_err(|error| format!("Google Cloud TTS API error: {error}"))?;
+
         // Estimate duration
         let estimated_duration = (request.text.chars().count() as f32 / 15.0).max(0.5);
         
@@ -362,20 +293,7 @@ impl CloudChannel for GoogleCloudChannel {
     }
     
     async fn health_check(&self) -> bool {
-        // Simple health check by listing voices
-        let project_id = self.get_project_id();
-        let endpoint = format!(
-            "https://texttospeech.googleapis.com/v1/projects/{}/locations/global/voices",
-            project_id
-        );
-        
-        let result = self.client
-            .get(&endpoint)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await;
-        
-        result.is_ok_and(|r| r.status().is_success())
+        self.client.list_voices().await.is_ok()
     }
 }
 

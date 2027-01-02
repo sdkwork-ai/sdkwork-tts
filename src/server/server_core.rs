@@ -83,29 +83,41 @@ pub enum ChannelType {
     AwsPolly,
 }
 
-/// Adapter exposing the open-libs backed Aliyun channel on the web server contract.
-#[async_trait::async_trait]
-impl Channel for crate::server::channels::AliyunChannel {
-    fn name(&self) -> &str {
-        <Self as crate::server::channels::traits::CloudChannel>::name(self)
-    }
+macro_rules! impl_server_channel {
+    ($ty:path, $variant:ident) => {
+        #[async_trait::async_trait]
+        impl Channel for $ty {
+            fn name(&self) -> &str {
+                <Self as crate::server::channels::traits::CloudChannel>::name(self)
+            }
 
-    fn channel_type(&self) -> ChannelType {
-        ChannelType::Aliyun
-    }
+            fn channel_type(&self) -> ChannelType {
+                ChannelType::$variant
+            }
 
-    async fn synthesize(&self, request: &SynthesisRequest) -> Result<SynthesisResponse, String> {
-        <Self as crate::server::channels::traits::CloudChannel>::synthesize(self, request).await
-    }
+            async fn synthesize(
+                &self,
+                request: &SynthesisRequest,
+            ) -> Result<SynthesisResponse, String> {
+                <Self as crate::server::channels::traits::CloudChannel>::synthesize(self, request)
+                    .await
+            }
 
-    async fn list_speakers(&self) -> Result<Vec<SpeakerInfo>, String> {
-        <Self as crate::server::channels::traits::CloudChannel>::list_speakers(self).await
-    }
+            async fn list_speakers(&self) -> Result<Vec<SpeakerInfo>, String> {
+                <Self as crate::server::channels::traits::CloudChannel>::list_speakers(self).await
+            }
 
-    async fn get_models(&self) -> Result<Vec<String>, String> {
-        <Self as crate::server::channels::traits::CloudChannel>::list_models(self).await
-    }
+            async fn get_models(&self) -> Result<Vec<String>, String> {
+                <Self as crate::server::channels::traits::CloudChannel>::list_models(self).await
+            }
+        }
+    };
 }
+
+impl_server_channel!(crate::server::channels::AliyunChannel, Aliyun);
+impl_server_channel!(crate::server::channels::OpenAiChannel, Openai);
+impl_server_channel!(crate::server::channels::VolcengineChannel, Volcano);
+impl_server_channel!(crate::server::channels::GoogleCloudChannel, Google);
 
 impl ServerState {
     /// Create new server state
@@ -154,48 +166,86 @@ impl ServerState {
         info!("Initializing cloud channels...");
         
         for channel_config in &self.config.cloud.channels {
-            match channel_config.channel_type {
+            let runtime_type = match channel_config.channel_type {
                 crate::server::config::ChannelTypeConfig::Aliyun => {
-                    let runtime_config = crate::server::channels::traits::CloudChannelConfig {
-                        name: channel_config.name.clone(),
-                        channel_type: crate::server::channels::traits::CloudChannelType::Aliyun,
-                        api_key: channel_config.api_key.clone(),
-                        api_secret: channel_config.api_secret.clone(),
-                        app_id: channel_config.app_id.clone(),
-                        base_url: channel_config.base_url.clone(),
-                        models: channel_config.models.clone(),
-                        default_model: channel_config.default_model.clone(),
-                        timeout: channel_config.timeout,
-                        retries: channel_config.retries,
-                    };
-                    let channel = crate::server::channels::AliyunChannel::new(runtime_config)
-                        .map_err(|error| {
+                    crate::server::channels::traits::CloudChannelType::Aliyun
+                }
+                crate::server::config::ChannelTypeConfig::Openai => {
+                    crate::server::channels::traits::CloudChannelType::Openai
+                }
+                crate::server::config::ChannelTypeConfig::Volcano => {
+                    crate::server::channels::traits::CloudChannelType::Volcano
+                }
+                crate::server::config::ChannelTypeConfig::Google => {
+                    crate::server::channels::traits::CloudChannelType::Google
+                }
+                other => {
+                    warn!("Unsupported channel type: {:?}", other);
+                    continue;
+                }
+            };
+            let runtime_config = crate::server::channels::traits::CloudChannelConfig {
+                name: channel_config.name.clone(),
+                channel_type: runtime_type,
+                api_key: channel_config.api_key.clone(),
+                api_secret: channel_config.api_secret.clone(),
+                app_id: channel_config.app_id.clone(),
+                base_url: channel_config.base_url.clone(),
+                models: channel_config.models.clone(),
+                default_model: channel_config.default_model.clone(),
+                timeout: channel_config.timeout,
+                retries: channel_config.retries,
+            };
+            let channel: Arc<dyn Channel> = match channel_config.channel_type {
+                crate::server::config::ChannelTypeConfig::Aliyun => Arc::new(
+                    crate::server::channels::AliyunChannel::new(runtime_config).map_err(
+                        |error| {
                             format!(
                                 "Failed to create Aliyun channel '{}': {error}",
                                 channel_config.name
                             )
-                        })?;
-                    self.cloud_channels.push(Arc::new(channel));
-                    info!("Aliyun TTS channel '{}' initialized", channel_config.name);
-                }
-                crate::server::config::ChannelTypeConfig::Openai => {
-                    // TODO: Create OpenAI channel
-                    warn!("OpenAI channel not yet implemented");
-                }
-                crate::server::config::ChannelTypeConfig::Volcano => {
-                    // TODO: Create Volcano channel
-                    warn!("Volcano channel not yet implemented");
-                }
-                crate::server::config::ChannelTypeConfig::Minimax => {
-                    // TODO: Create Minimax channel
-                    warn!("Minimax channel not yet implemented");
-                }
-                _ => {
-                    warn!("Unsupported channel type: {:?}", channel_config.channel_type);
-                }
-            }
+                        },
+                    )?,
+                ),
+                crate::server::config::ChannelTypeConfig::Openai => Arc::new(
+                    crate::server::channels::OpenAiChannel::new(runtime_config).map_err(
+                        |error| {
+                            format!(
+                                "Failed to create OpenAI channel '{}': {error}",
+                                channel_config.name
+                            )
+                        },
+                    )?,
+                ),
+                crate::server::config::ChannelTypeConfig::Volcano => Arc::new(
+                    crate::server::channels::VolcengineChannel::new(runtime_config).map_err(
+                        |error| {
+                            format!(
+                                "Failed to create Volcengine channel '{}': {error}",
+                                channel_config.name
+                            )
+                        },
+                    )?,
+                ),
+                crate::server::config::ChannelTypeConfig::Google => Arc::new(
+                    crate::server::channels::GoogleCloudChannel::new(runtime_config).map_err(
+                        |error| {
+                            format!(
+                                "Failed to create Google channel '{}': {error}",
+                                channel_config.name
+                            )
+                        },
+                    )?,
+                ),
+                _ => continue,
+            };
+            info!(
+                "TTS channel '{}' ({:?}) initialized",
+                channel_config.name, channel_config.channel_type
+            );
+            self.cloud_channels.push(channel);
         }
-        
+
         info!("Cloud channels initialized");
         Ok(())
     }

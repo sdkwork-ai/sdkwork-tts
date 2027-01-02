@@ -8,6 +8,8 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+use sdkwork_open_model::openai::{OPENAI_MODELS_URL, OPENAI_TTS_SPEECH_URL};
+
 use crate::server::channels::traits::{CloudChannel, CloudChannelConfig, CloudChannelType};
 use crate::server::types::{
     AudioFormat, Gender, SpeakerInfo, SpeakerSource, SynthesisRequest,
@@ -140,7 +142,7 @@ impl OpenAiChannel {
     /// Get OpenAI TTS API endpoint
     fn get_endpoint(&self) -> String {
         self.config.base_url.clone()
-            .unwrap_or_else(|| "https://api.openai.com/v1/audio/speech".to_string())
+            .unwrap_or_else(|| OPENAI_TTS_SPEECH_URL.to_string())
     }
     
     /// Map speaker to OpenAI voice
@@ -370,7 +372,7 @@ impl CloudChannel for OpenAiChannel {
     async fn health_check(&self) -> bool {
         // Simple health check by making a small request
         let result = self.client
-            .get("https://api.openai.com/v1/models")
+            .get(OPENAI_MODELS_URL)
             .timeout(Duration::from_secs(5))
             .send()
             .await;

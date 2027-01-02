@@ -4,13 +4,11 @@
 //! Supports: Multi-language voices with high quality neural synthesis
 
 use async_trait::async_trait;
-use chrono::Utc;
-use hmac::{Hmac, Mac};
-use reqwest::{Client, StatusCode};
-use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use std::sync::Arc;
 use std::time::Duration;
-use uuid::Uuid;
+
+use sdkwork_open_core::transport::{HttpTransport, ReqwestTransport};
+use sdkwork_open_volcengine::tts::{VolcengineTtsClient, VolcengineTtsRequest};
 
 use crate::server::channels::traits::{CloudChannel, CloudChannelConfig, CloudChannelType};
 use crate::server::types::{
@@ -18,179 +16,39 @@ use crate::server::types::{
     SynthesisResponse, SynthesisStatus,
 };
 
-type HmacSha256 = Hmac<Sha256>;
-
-/// Volcengine TTS channel
+/// Volcengine TTS channel.
 pub struct VolcengineChannel {
     config: CloudChannelConfig,
-    client: Client,
-}
-
-/// Volcengine API endpoints
-const VOLCENGINE_HOST: &str = "openspeech.bytedance.com";
-const VOLCENGINE_SERVICE: &str = "openspeech";
-const VOLCENGINE_REGION: &str = "cn-north-1";
-
-/// Volcengine request body
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "PascalCase")]
-struct SynthesisBody {
-    app: AppInfo,
-    user: UserInfo,
-    audio: AudioInfo,
-    request: RequestInfo,
-}
-
-#[derive(Debug, Serialize)]
-struct AppInfo {
-    appid: String,
-    token: String,
-    cluster: String,
-}
-
-#[derive(Debug, Serialize)]
-struct UserInfo {
-    uid: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "PascalCase")]
-struct AudioInfo {
-    voice_type: String,
-    encoding: String,
-    compression_rate: i32,
-    rate: i32,
-    speed_ratio: f32,
-    volume_ratio: f32,
-    pitch_ratio: f32,
-    event: String,
-    text: String,
-    text_type: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "PascalCase")]
-struct RequestInfo {
-    reqid: String,
-    timestamp: String,
-}
-
-/// Volcengine response
-#[derive(Debug, Deserialize)]
-struct VolcengineResponse {
-    code: i32,
-    message: String,
-    data: Option<VolcengineData>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VolcengineData {
-    payload: String,
+    client: VolcengineTtsClient,
 }
 
 impl VolcengineChannel {
     /// Create new Volcengine channel
     pub fn new(config: CloudChannelConfig) -> Result<Self, String> {
-        if config.api_key.is_empty() {
+        if config.api_key.trim().is_empty() {
             return Err("Volcengine Access Key is required".to_string());
         }
         if config.api_secret.is_none() {
             return Err("Volcengine Secret Key is required".to_string());
         }
-        
-        let client = Client::builder()
-            .timeout(Duration::from_secs(config.timeout.max(30)))
-            .default_headers({
-                let mut headers = reqwest::header::HeaderMap::new();
-                headers.insert(
-                    "Content-Type",
-                    "application/json".parse().unwrap(),
-                );
-                headers
-            })
-            .build()
-            .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
-        
-        Ok(Self {
-            config,
-            client,
-        })
-    }
-    
-    /// Get Volcengine API endpoint
-    fn get_endpoint(&self) -> String {
-        self.config.base_url.clone()
-            .unwrap_or_else(|| format!("https://{}.{}/api/v1", VOLCENGINE_HOST, VOLCENGINE_SERVICE))
-    }
-    
-    /// Generate signature for Volcengine API
-    fn generate_signature(&self, method: &str, path: &str, _query: &str, body: &str, timestamp: &str) -> String {
-        let access_key = &self.config.api_key;
-        let secret_key = self.config.api_secret.as_ref().unwrap();
-        
-        // Create canonical request
-        let canonical_request = format!(
-            "{}\n{}\n{}\nhost:{}\nx-date:{}\n\nhost;x-date\n{}",
-            method,
-            path,
-            "", // query
-            VOLCENGINE_HOST,
-            timestamp,
-            self.sha256_hex(body)
+        let transport: Arc<dyn HttpTransport> = Arc::new(
+            ReqwestTransport::new(Duration::from_secs(config.timeout.max(30)))
+                .map_err(|error| format!("Failed to create HTTP client: {error}"))?,
         );
-        
-        // Create string to sign
-        let credential_scope = format!("{}/{}/{}/request", 
-            Self::get_date(timestamp), VOLCENGINE_REGION, VOLCENGINE_SERVICE);
-        
-        let string_to_sign = format!(
-            "HMAC-SHA256\n{}\n{}\n{}",
-            timestamp,
-            credential_scope,
-            self.sha256_hex(&canonical_request)
-        );
-        
-        // Calculate signature
-        let k_date = self.hmac_sha256(secret_key.as_bytes(), Self::get_date(timestamp).as_bytes());
-        let k_region = self.hmac_sha256(&k_date, VOLCENGINE_REGION.as_bytes());
-        let k_service = self.hmac_sha256(&k_region, VOLCENGINE_SERVICE.as_bytes());
-        let k_signing = self.hmac_sha256(&k_service, b"request");
-        
-        let signature = self.hmac_sha256_hex(&k_signing, string_to_sign.as_bytes());
-        
-        format!("HMAC-SHA256 Credential={}/{}, SignedHeaders=host;x-date, Signature={}",
-            access_key, credential_scope, signature)
-    }
-    
-    /// Get date from timestamp
-    fn get_date(timestamp: &str) -> String {
-        // Use first 8 characters (YYYYMMDD)
-        if timestamp.len() >= 8 {
-            timestamp[..8].to_string()
-        } else {
-            timestamp.to_string()
+        let secret = config.api_secret.clone().unwrap_or_default();
+        let mut client =
+            VolcengineTtsClient::new(config.api_key.clone(), secret, transport);
+        if let Some(base_url) = config
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            client = client.with_endpoint(base_url);
         }
+        Ok(Self { config, client })
     }
-    
-    /// SHA256 hash
-    fn sha256_hex(&self, data: &str) -> String {
-        use sha2::Digest;
-        let hash = sha2::Sha256::digest(data.as_bytes());
-        hex::encode(hash)
-    }
-    
-    /// HMAC-SHA256
-    fn hmac_sha256(&self, key: &[u8], data: &[u8]) -> Vec<u8> {
-        let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
-        mac.update(data);
-        mac.finalize().into_bytes().to_vec()
-    }
-    
-    /// HMAC-SHA256 hex
-    fn hmac_sha256_hex(&self, key: &[u8], data: &[u8]) -> String {
-        hex::encode(self.hmac_sha256(key, data))
-    }
-    
+
     /// Map speaker to Volcengine voice
     fn map_speaker_to_voice(&self, speaker: &str) -> String {
         let speaker_lower = speaker.to_lowercase();
@@ -245,103 +103,43 @@ impl CloudChannel for VolcengineChannel {
     }
     
     async fn synthesize(&self, request: &SynthesisRequest) -> Result<SynthesisResponse, String> {
-        let start_time = std::time::Instant::now();
-        
-        // Generate timestamp
-        let timestamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-        
-        // Map speaker to voice
         let voice_type = self.map_speaker_to_voice(&request.speaker);
-        
-        // Map audio format
         let encoding = self.map_audio_format(request.output_format);
-        
-        // Create request body
-        let body = SynthesisBody {
-            app: AppInfo {
-                appid: self.get_app_id(),
-                token: self.config.api_key.clone(),
-                cluster: "volcano_tts".to_string(),
-            },
-            user: UserInfo {
-                uid: Uuid::new_v4().to_string(),
-            },
-            audio: AudioInfo {
-                voice_type,
-                encoding: encoding.to_string(),
-                compression_rate: 1,
-                rate: 24000,
-                speed_ratio: request.parameters.speed.clamp(0.5, 2.0),
-                volume_ratio: request.parameters.volume.clamp(0.1, 3.0),
-                pitch_ratio: request.parameters.pitch.clamp(0.5, 2.0),
-                event: "Start".to_string(),
-                text: request.text.clone(),
-                text_type: "plain".to_string(),
-            },
-            request: RequestInfo {
-                reqid: Uuid::new_v4().to_string(),
-                timestamp: timestamp.clone(),
-            },
-        };
-        
-        // Serialize body
-        let body_json = serde_json::to_string(&body)
-            .map_err(|e| format!("Failed to serialize request: {}", e))?;
-        
-        // Generate signature
-        let path = "/api/v1";
-        let query = "Action=SubmitTask&Version=2020-12-03";
-        let signature = self.generate_signature("POST", path, query, &body_json, &timestamp);
-        
-        // Make API call
-        let endpoint = format!("https://{}{}", VOLCENGINE_HOST, path);
-        
-        let response = self.client
-            .post(&endpoint)
-            .query(&[
-                ("Action", "SubmitTask"),
-                ("Version", "2020-12-03"),
-            ])
-            .header("Authorization", &signature)
-            .header("X-Date", &timestamp)
-            .body(body_json)
-            .send()
+        let appid = self
+            .config
+            .app_id
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        let mut tts_request = VolcengineTtsRequest::new(
+            appid,
+            self.config.api_key.clone(),
+            request.text.clone(),
+        );
+        tts_request.voice_type = voice_type;
+        tts_request.encoding = encoding.to_string();
+        tts_request.speed_ratio = request.parameters.speed.clamp(0.5, 2.0);
+        tts_request.volume_ratio = request.parameters.volume.clamp(0.1, 3.0);
+        tts_request.pitch_ratio = request.parameters.pitch.clamp(0.5, 2.0);
+        let started = std::time::Instant::now();
+        let tts_response = self
+            .client
+            .synthesize(&tts_request)
             .await
-            .map_err(|e| format!("Failed to send request: {}", e))?;
-        
-        // Check status
-        let status = response.status();
-        if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
-            return Err(format!("Volcengine API error ({}): {}", status, error_text));
-        }
-        
-        // Parse response
-        let volcano_response: VolcengineResponse = response.json()
-            .await
-            .map_err(|e| format!("Failed to parse response: {}", e))?;
-        
-        if volcano_response.code != 0 {
-            return Err(format!("Volcengine API error: {}", volcano_response.message));
-        }
-        
-        let audio_content = volcano_response.data
-            .map(|d| d.payload)
-            .unwrap_or_default();
-        
+            .map_err(|error| format!("Volcengine TTS API error: {error}"))?;
+
         // Estimate duration
         let estimated_duration = (request.text.chars().count() as f32 / 15.0).max(0.5);
         
         Ok(SynthesisResponse {
-            request_id: Uuid::new_v4().to_string(),
+            request_id: tts_response.reqid,
             status: SynthesisStatus::Success,
-            audio: Some(audio_content),
+            audio: Some(tts_response.audio_base64),
             audio_url: None,
             duration: Some(estimated_duration),
             sample_rate: Some(24000),
             format: Some(request.output_format),
             error: None,
-            processing_time_ms: Some(start_time.elapsed().as_millis() as u64),
+            processing_time_ms: Some(started.elapsed().as_millis() as u64),
             channel: Some("volcano".to_string()),
             model: Some("volcano_tts".to_string()),
         })
@@ -424,17 +222,12 @@ impl CloudChannel for VolcengineChannel {
     }
     
     async fn health_check(&self) -> bool {
-        // Simple health check
-        let timestamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
-
-        let result = self.client
-            .get(format!("https://{}", VOLCENGINE_HOST))
-            .header("X-Date", &timestamp)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await;
-
-        result.is_ok_and(|r| r.status().is_success() || r.status() == StatusCode::NOT_FOUND)
+        !self.config.api_key.trim().is_empty()
+            && self
+                .config
+                .api_secret
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
     }
 }
 
