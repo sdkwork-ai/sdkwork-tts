@@ -76,7 +76,7 @@ memmap2 = "0.9"
 dirs = "5.0"
 
 # HTTP (for model downloads and cloud APIs)
-reqwest = { version = "0.12", features = ["json", "stream", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 
 # Web Server
 axum = { version = "0.7", features = ["macros"] }
