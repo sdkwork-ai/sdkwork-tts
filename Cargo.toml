@@ -91,7 +91,7 @@ sdkwork-web-bootstrap = { path = "../sdkwork-web-framework/crates/sdkwork-web-bo
 sdkwork-open-aliyun = { path = "../sdkwork-open-libs/crates/sdkwork-open-aliyun" }
 sdkwork-open-google = { path = "../sdkwork-open-libs/crates/sdkwork-open-google" }
 sdkwork-open-volcengine = { path = "../sdkwork-open-libs/crates/sdkwork-open-volcengine" }
-sdkwork-open-model = { path = "../sdkwork-open-libs/crates/sdkwork-open-model" }
+sdkwork-open-openai = { path = "../sdkwork-open-libs/crates/sdkwork-open-openai" }
 sdkwork-open-core = { path = "../sdkwork-open-libs/crates/sdkwork-open-core" }
 hyper = { version = "1.0", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }

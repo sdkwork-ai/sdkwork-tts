@@ -4,11 +4,11 @@
 //! Supports: tts-1, tts-1-hd models with multiple voices
 
 use async_trait::async_trait;
-use reqwest::Client;
-use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use sdkwork_open_model::openai::{OPENAI_MODELS_URL, OPENAI_TTS_SPEECH_URL};
+use sdkwork_open_core::transport::{HttpTransport, ReqwestTransport};
+use sdkwork_open_openai::tts::{OpenAiTtsClient, OpenAiTtsRequest};
 
 use crate::server::channels::traits::{CloudChannel, CloudChannelConfig, CloudChannelType};
 use crate::server::types::{
@@ -19,21 +19,7 @@ use crate::server::types::{
 /// OpenAI TTS channel
 pub struct OpenAiChannel {
     config: CloudChannelConfig,
-    client: Client,
-}
-
-/// OpenAI API response structure
-#[derive(Debug, Deserialize)]
-struct OpenAiErrorResponse {
-    error: OpenAiError,
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiError {
-    message: String,
-    #[serde(rename = "type")]
-    error_type: String,
-    code: Option<String>,
+    client: OpenAiTtsClient,
 }
 
 /// OpenAI voices
@@ -111,40 +97,25 @@ impl OpenAiModel {
 impl OpenAiChannel {
     /// Create new OpenAI channel
     pub fn new(config: CloudChannelConfig) -> Result<Self, String> {
-        if config.api_key.is_empty() {
+        if config.api_key.trim().is_empty() {
             return Err("OpenAI API key is required".to_string());
         }
-        
-        let client = Client::builder()
-            .timeout(Duration::from_secs(config.timeout.max(30)))
-            .default_headers({
-                let mut headers = reqwest::header::HeaderMap::new();
-                headers.insert(
-                    "Authorization",
-                    format!("Bearer {}", config.api_key).parse()
-                        .map_err(|e| format!("Invalid API key: {}", e))?,
-                );
-                headers.insert(
-                    "Content-Type",
-                    "application/json".parse().unwrap(),
-                );
-                headers
-            })
-            .build()
-            .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
-        
-        Ok(Self {
-            config,
-            client,
-        })
+        let transport: Arc<dyn HttpTransport> = Arc::new(
+            ReqwestTransport::new(Duration::from_secs(config.timeout.max(30)))
+                .map_err(|error| format!("Failed to create HTTP client: {error}"))?,
+        );
+        let mut client = OpenAiTtsClient::new(config.api_key.clone(), transport);
+        if let Some(base_url) = config
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            client = client.with_endpoint(base_url);
+        }
+        Ok(Self { config, client })
     }
-    
-    /// Get OpenAI TTS API endpoint
-    fn get_endpoint(&self) -> String {
-        self.config.base_url.clone()
-            .unwrap_or_else(|| OPENAI_TTS_SPEECH_URL.to_string())
-    }
-    
+
     /// Map speaker to OpenAI voice
     fn map_speaker_to_voice(&self, speaker: &str) -> OpenAiVoice {
         // Try to match by name
@@ -166,32 +137,6 @@ impl OpenAiChannel {
             AudioFormat::Flac => "flac",
         }
     }
-    
-    /// Create synthesis request body
-    fn create_request_body(&self, request: &SynthesisRequest) -> SynthesisBody {
-        let voice = self.map_speaker_to_voice(&request.speaker);
-        let model = request.model.as_deref()
-            .map(|m| if m.contains("hd") { "tts-1-hd" } else { "tts-1" })
-            .unwrap_or("tts-1");
-        
-        SynthesisBody {
-            model: model.to_string(),
-            input: request.text.clone(),
-            voice: voice.as_str().to_string(),
-            response_format: self.map_audio_format(request.output_format).to_string(),
-            speed: request.parameters.speed.clamp(0.25, 4.0),
-        }
-    }
-}
-
-/// OpenAI TTS request body
-#[derive(Debug, Serialize)]
-struct SynthesisBody {
-    model: String,
-    input: String,
-    voice: String,
-    response_format: String,
-    speed: f32,
 }
 
 #[async_trait]
@@ -207,38 +152,23 @@ impl CloudChannel for OpenAiChannel {
     async fn synthesize(&self, request: &SynthesisRequest) -> Result<SynthesisResponse, String> {
         let start_time = std::time::Instant::now();
         
-        // Create request body
-        let body = self.create_request_body(request);
-        
-        // Make API call
-        let response = self.client
-            .post(self.get_endpoint())
-            .json(&body)
-            .send()
+        let voice = self.map_speaker_to_voice(&request.speaker);
+        let model = request
+            .model
+            .as_deref()
+            .map(|name| if name.contains("hd") { "tts-1-hd" } else { "tts-1" })
+            .unwrap_or("tts-1")
+            .to_string();
+        let mut tts_request = OpenAiTtsRequest::new(request.text.clone(), voice.as_str());
+        tts_request.model = model.clone();
+        tts_request.response_format = self.map_audio_format(request.output_format).to_string();
+        tts_request.speed = request.parameters.speed.clamp(0.25, 4.0);
+        let audio_bytes = self
+            .client
+            .synthesize(&tts_request)
             .await
-            .map_err(|e| format!("Failed to send request: {}", e))?;
-        
-        // Check status
-        let status = response.status();
-        if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
-            
-            // Try to parse as OpenAI error
-            if let Ok(error) = serde_json::from_str::<OpenAiErrorResponse>(&error_text) {
-                return Err(format!(
-                    "OpenAI API error ({}): {} - {}",
-                    status, error.error.error_type, error.error.message
-                ));
-            }
-            
-            return Err(format!("OpenAI API error ({}): {}", status, error_text));
-        }
-        
-        // Get audio data
-        let audio_bytes = response.bytes()
-            .await
-            .map_err(|e| format!("Failed to get response body: {}", e))?;
-        
+            .map_err(|error| format!("OpenAI API error: {error}"))?;
+
         // Convert to base64
         let audio_base64 = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
@@ -259,7 +189,7 @@ impl CloudChannel for OpenAiChannel {
             error: None,
             processing_time_ms: Some(start_time.elapsed().as_millis() as u64),
             channel: Some("openai".to_string()),
-            model: Some(body.model),
+            model: Some(model),
         })
     }
     
@@ -370,14 +300,7 @@ impl CloudChannel for OpenAiChannel {
     }
     
     async fn health_check(&self) -> bool {
-        // Simple health check by making a small request
-        let result = self.client
-            .get(OPENAI_MODELS_URL)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await;
-        
-        result.is_ok_and(|r| r.status().is_success())
+        self.client.list_models().await.is_ok()
     }
 }
 
