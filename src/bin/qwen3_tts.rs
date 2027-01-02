@@ -315,7 +315,7 @@ fn run_design(args: &args::Commands) -> Result<()> {
 }
 
 fn run_download(args: &cli::DownloadArgs) -> Result<()> {
-    use hf_hub::{api::sync::Api, Repo, RepoType};
+    use sdkwork_open_huggingface::hf_hub::{api::sync::Api, Repo, RepoType};
 
     info!("Downloading model...");
     info!("  Model: {:?}", args.model);

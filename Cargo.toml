@@ -78,9 +78,6 @@ dirs = "5.0"
 # HTTP (for model downloads and cloud APIs)
 reqwest = { version = "0.12", features = ["json", "stream", "multipart"] }
 
-# HuggingFace Hub
-hf-hub = "0.4"
-
 # Web Server
 axum = { version = "0.7", features = ["macros"] }
 tower = "0.4"
@@ -92,6 +89,7 @@ sdkwork-open-aliyun = { path = "../sdkwork-open-libs/crates/sdkwork-open-aliyun"
 sdkwork-open-google = { path = "../sdkwork-open-libs/crates/sdkwork-open-google" }
 sdkwork-open-volcengine = { path = "../sdkwork-open-libs/crates/sdkwork-open-volcengine" }
 sdkwork-open-openai = { path = "../sdkwork-open-libs/crates/sdkwork-open-openai" }
+sdkwork-open-huggingface = { path = "../sdkwork-open-libs/crates/sdkwork-open-huggingface" }
 sdkwork-open-core = { path = "../sdkwork-open-libs/crates/sdkwork-open-core" }
 hyper = { version = "1.0", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }

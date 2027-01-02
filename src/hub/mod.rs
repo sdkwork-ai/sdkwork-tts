@@ -286,7 +286,7 @@ impl HubManager {
 
     /// Download from HuggingFace Hub
     async fn download_from_huggingface(&self, model_id: &str) -> Result<PathBuf> {
-        let api = hf_hub::api::sync::Api::new()
+        let api = sdkwork_open_huggingface::hf_hub::api::sync::Api::new()
             .map_err(|e| TtsError::Internal {
                 message: format!("Failed to create HF API: {}", e),
                 location: Some("HubManager::download_from_huggingface".to_string()),
